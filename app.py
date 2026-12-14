@@ -10,7 +10,7 @@ from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
 
-from rag.llm import GeminiLLM, LLMBackend, OpenAICompatibleLLM
+from rag.llm import GeminiLLM, LLMBackend, OpenAICompatibleLLM, parse_rag_json
 from rag.models import RAGResponse, RetrievalHit
 from rag.pipeline import RAGPipeline
 from rag.retriever import (
@@ -224,25 +224,35 @@ def _inject_styles() -> None:
             box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.18) !important;
         }
 
-        /* Focal point: grounded status + annotated citation evidence cards */
-        .badge-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.7rem; }
-        .badge { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 6px; font-size: 0.76rem; font-weight: 500; }
-        .badge-grounded { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(15, 118, 110, 0.22); }
-        .badge-guardrail { background: var(--warn-soft); color: var(--warn); border: 1px solid rgba(180, 83, 9, 0.22); }
-        .badge-conf { background: var(--track); color: var(--ink); }
-        .badge-meta { background: var(--canvas); color: var(--muted); }
+        /* Focal point: verification status bar + annotated citation evidence cards */
+        .answer-header {
+            display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+            gap: 0.5rem; padding-bottom: 0.65rem; margin-bottom: 0.75rem;
+            border-bottom: 1px solid var(--line);
+        }
+        .badge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+        .badge { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.22rem 0.6rem; border-radius: 6px; font-size: 0.76rem; font-weight: 600; }
+        .badge-grounded { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(15, 118, 110, 0.25); }
+        .badge-guardrail { background: var(--warn-soft); color: var(--warn); border: 1px solid rgba(180, 83, 9, 0.25); }
+        .badge-conf { background: var(--track); color: var(--ink); font-weight: 500; }
+        .answer-metrics { display: flex; flex-wrap: wrap; gap: 0.5rem; font-size: 0.76rem; color: var(--muted); }
+        .answer-metric-pill { background: var(--canvas); border: 1px solid var(--line); padding: 0.16rem 0.5rem; border-radius: 5px; }
 
         .citation-card {
             padding: 0.85rem 1rem; border-radius: 8px;
             background: var(--canvas); border: 1px solid var(--line);
             border-left: 3px solid var(--accent);
-            margin-bottom: 0.55rem; font-size: 0.9rem; line-height: 1.58;
+            margin-bottom: 0.55rem; font-size: 0.89rem; line-height: 1.6;
         }
-        .citation-card .meta { color: var(--muted); font-size: 0.8rem; margin-top: 0.15rem; }
+        .citation-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem; }
+        .citation-status { font-size: 0.74rem; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 0.12rem 0.48rem; border-radius: 5px; }
+        .citation-status-warn { font-size: 0.74rem; font-weight: 600; color: var(--warn); background: var(--warn-soft); padding: 0.12rem 0.48rem; border-radius: 5px; }
+        .citation-card .meta { color: var(--muted); font-size: 0.79rem; margin-top: 0.2rem; }
         .citation-card blockquote {
             margin: 0.5rem 0 0; padding: 0; border-left: none;
-            color: var(--ink); font-style: italic; max-width: 72ch;
+            color: var(--ink); font-style: italic; max-width: 72ch; word-break: break-word;
         }
+        .followup-label { font-size: 0.8rem; font-weight: 600; color: var(--muted); margin: 0.65rem 0 0.35rem; }
 
         @media (max-width: 720px) {
             .status-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -443,24 +453,28 @@ def _safe_index_sources(
 
 def _render_badges(resp: RAGResponse) -> None:
     grounded_cls = "badge-grounded" if resp.grounded else "badge-guardrail"
-    grounded_txt = "Grounded in documents" if resp.grounded else "Low evidence, guardrail active"
+    grounded_txt = "Verified in sources" if resp.grounded else "Low evidence, guardrail active"
     conf_txt = f"{resp.confidence.capitalize()} confidence"
 
     metrics_html = ""
     if resp.metrics:
         m = resp.metrics
         metrics_html = (
-            f'<span class="badge badge-meta">Retrieval: {m.retrieval_ms:.1f} ms</span>'
-            f'<span class="badge badge-meta">LLM: {m.generation_ms:.0f} ms</span>'
-            f'<span class="badge badge-meta">Citations verified: {m.verified_citations}/{m.total_citations}</span>'
+            '<div class="answer-metrics">'
+            f'<span class="answer-metric-pill">Retrieval {m.retrieval_ms:.0f} ms</span>'
+            f'<span class="answer-metric-pill">LLM {m.generation_ms:.0f} ms</span>'
+            f'<span class="answer-metric-pill">Citations {m.verified_citations}/{m.total_citations}</span>'
+            "</div>"
         )
 
     st.markdown(
-        f'<div class="badge-row">'
+        '<div class="answer-header">'
+        '<div class="badge-row">'
         f'<span class="badge {grounded_cls}">{grounded_txt}</span>'
         f'<span class="badge badge-conf">{conf_txt}</span>'
+        "</div>"
         f"{metrics_html}"
-        f"</div>",
+        "</div>",
         unsafe_allow_html=True,
     )
 
@@ -468,18 +482,32 @@ def _render_badges(resp: RAGResponse) -> None:
 def _render_citations(resp: RAGResponse) -> None:
     if not resp.citations:
         return
-    with st.expander(f"Citations ({len(resp.citations)})", expanded=False):
+    with st.expander(f"Source evidence ({len(resp.citations)})", expanded=(len(resp.citations) <= 2)):
         for cit in resp.citations:
-            status = "Verified" if cit.verified else "Unverified ID"
+            status_cls = "citation-status" if cit.verified else "citation-status-warn"
+            status = "Verified passage" if cit.verified else "Unverified chunk ID"
             source, page, chunk_id, quote = (
                 html.escape(str(v)) for v in (cit.source, cit.page, cit.chunk_id, cit.quote)
             )
             st.markdown(
-                f'<div class="citation-card"><strong>{source}</strong>'
-                f'<div class="meta">Page {page}, <code>{chunk_id}</code>, {status}</div>'
+                f'<div class="citation-card">'
+                f'<div class="citation-head"><strong>{source}</strong>'
+                f'<span class="{status_cls}">{status}</span></div>'
+                f'<div class="meta">Page {page}, <code>{chunk_id}</code></div>'
                 f"<blockquote>{quote}</blockquote></div>",
                 unsafe_allow_html=True,
             )
+
+
+def _format_answer_text(answer_text: str) -> str:
+    """Ensure raw JSON payloads are never rendered verbatim in chat."""
+    stripped = answer_text.strip()
+    if stripped.startswith("{") and '"answer"' in stripped:
+        recovered = parse_rag_json(stripped)
+        recovered_ans = str(recovered.get("answer", "")).strip()
+        if recovered_ans and not recovered_ans.startswith("{"):
+            return recovered_ans
+    return answer_text
 
 
 def _render_hits_table(hits: list[RetrievalHit]) -> None:
@@ -872,10 +900,10 @@ def main() -> None:
                 if msg["role"] == "assistant" and isinstance(msg.get("response"), RAGResponse):
                     resp: RAGResponse = msg["response"]
                     _render_badges(resp)
-                    st.markdown(resp.answer)
+                    st.markdown(_format_answer_text(resp.answer))
                     _render_citations(resp)
                     if resp.follow_up_questions and msg_idx == len(st.session_state.messages) - 1:
-                        st.markdown("**Follow-up questions**")
+                        st.markdown('<div class="followup-label">Continue exploring</div>', unsafe_allow_html=True)
                         f_cols = st.columns(len(resp.follow_up_questions))
                         for f_idx, fq in enumerate(resp.follow_up_questions):
                             if f_cols[f_idx].button(fq, key=f"fq_{msg_idx}_{f_idx}", use_container_width=True):

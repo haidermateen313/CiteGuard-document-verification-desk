@@ -98,6 +98,27 @@ def test_parse_rag_json_handles_fences_and_fallback() -> None:
     assert plain["grounded"] is False
     assert "Plain fallback text" in plain["answer"]
 
+    malformed = (
+        '{ "answer": "Based on the provided documents, the horror movie available in the '
+        'catalog is "The Winter Signal" (Movie ID: NSP-0016), directed by Gareth Snow.", '
+        '"grounded": true, "confidence": "high", '
+        '"citations": [ { "chunk_id": "fictional_movie_studio_r_p1_c21", '
+        '"source": "fictional_movie_studio_rag_knowledge_base.txt", "page": 1, '
+        '"quote": "MOVIE ID: NSP-0016 TITLE: "The Winter Signal" GENRE: Horror" } ], '
+        '"follow_up_questions": [ { "What are the key themes of The Winter Signal?" }, '
+        '{ "Who are the cast members of The Winter Signal?" } ] }'
+    )
+    recovered = parse_rag_json(malformed)
+    assert recovered["grounded"] is True
+    assert recovered["confidence"] == "high"
+    assert '"The Winter Signal"' in recovered["answer"]
+    assert len(recovered["citations"]) == 1
+    assert recovered["citations"][0]["chunk_id"] == "fictional_movie_studio_r_p1_c21"
+    assert recovered["follow_up_questions"] == [
+        "What are the key themes of The Winter Signal?",
+        "Who are the cast members of The Winter Signal?",
+    ]
+
 
 def test_pipeline_verifies_valid_citations_and_downgrades_fake_citations() -> None:
     pipeline = RAGPipeline(chunk_size=400, chunk_overlap=50)
