@@ -286,30 +286,59 @@ def _build_embedder(
     embedding_choice: str,
     openrouter_key: str,
     gemini_key: str,
+    custom_embed_model: str = "",
 ) -> EmbeddingBackend:
+    openrouter_headers = {
+        "HTTP-Referer": "https://citeguard-rag.streamlit.app",
+        "X-Title": "CiteGuard RAG",
+    }
     if embedding_choice == "OpenRouter Free (nemotron-3.5-embed-1b:free)" and openrouter_key:
         return OpenAICompatibleEmbedder(
             api_key=openrouter_key,
             model="nvidia/nemotron-3.5-embed-1b:free",
             base_url="https://openrouter.ai/api/v1",
-            extra_headers={
-                "HTTP-Referer": "https://citeguard-rag.streamlit.app",
-                "X-Title": "CiteGuard RAG",
-            },
+            extra_headers=openrouter_headers,
         )
     if embedding_choice == "OpenRouter Free (nemotron-3.5-embed-8b:free)" and openrouter_key:
         return OpenAICompatibleEmbedder(
             api_key=openrouter_key,
             model="nvidia/nemotron-3.5-embed-8b:free",
             base_url="https://openrouter.ai/api/v1",
-            extra_headers={
-                "HTTP-Referer": "https://citeguard-rag.streamlit.app",
-                "X-Title": "CiteGuard RAG",
-            },
+            extra_headers=openrouter_headers,
         )
-    if embedding_choice == "Gemini Semantic Embeddings" and gemini_key:
+    if embedding_choice == "Custom OpenRouter Embedding..." and openrouter_key and custom_embed_model:
+        return OpenAICompatibleEmbedder(
+            api_key=openrouter_key,
+            model=custom_embed_model,
+            base_url="https://openrouter.ai/api/v1",
+            extra_headers=openrouter_headers,
+        )
+    if embedding_choice == "Gemini Embeddings (gemini-embedding-001)" and gemini_key:
         return GeminiEmbedder(api_key=gemini_key, model="gemini-embedding-001")
+    if embedding_choice == "Gemini Embeddings (gemini-embedding-2)" and gemini_key:
+        return GeminiEmbedder(api_key=gemini_key, model="gemini-embedding-2")
+    if embedding_choice == "Custom Gemini Embedding..." and gemini_key and custom_embed_model:
+        return GeminiEmbedder(api_key=gemini_key, model=custom_embed_model)
     return LocalTfidfEmbedder()
+
+
+def _select_model_with_custom(
+    preset_models: list[str],
+    default_custom: str,
+    key_prefix: str,
+) -> str:
+    """Pick a preset model from the dropdown or type any custom model ID."""
+    options = [*preset_models, "Custom model ID..."]
+    choice = st.selectbox("Model", options, index=0, key=f"{key_prefix}_model_select")
+    if choice == "Custom model ID...":
+        custom_val = st.text_input(
+            "Custom model ID",
+            value=default_custom,
+            placeholder="Enter exact model ID",
+            key=f"{key_prefix}_model_custom",
+        ).strip()
+        return custom_val or preset_models[0]
+    return choice
 
 
 def _build_llm(
@@ -379,9 +408,15 @@ def _safe_index_sources(
     embedding_choice: str,
     openrouter_key: str,
     gemini_key: str,
+    custom_embed_model: str = "",
 ) -> tuple[RAGPipeline, str | None]:
     """Index documents with selected embedder, falling back to Local TF-IDF on API error."""
-    embedder = _build_embedder(embedding_choice, openrouter_key, gemini_key)
+    embedder = _build_embedder(
+        embedding_choice,
+        openrouter_key,
+        gemini_key,
+        custom_embed_model=custom_embed_model,
+    )
     try:
         pipeline = _index_sources(
             use_sample=use_sample,
@@ -566,8 +601,7 @@ def main() -> None:
                 type="password",
                 help="Key from https://openrouter.ai/keys (auto-loaded from .env if set)",
             )
-            model_name = st.selectbox(
-                "Model",
+            model_name = _select_model_with_custom(
                 [
                     "openrouter/free",
                     "google/gemma-4-31b-it:free",
@@ -575,7 +609,8 @@ def main() -> None:
                     "nvidia/nemotron-3.5-lightning:free",
                     "nvidia/nemotron-3-ultra-550b-a55b:free",
                 ],
-                index=0,
+                default_custom="openrouter/free",
+                key_prefix="openrouter",
             )
             custom_base_url = "https://openrouter.ai/api/v1"
         elif provider == "Google Gemini":
@@ -586,10 +621,17 @@ def main() -> None:
                 type="password",
                 help="Free key available at https://aistudio.google.com/apikey",
             )
-            model_name = st.selectbox(
-                "Model",
-                ["gemini-2.5-flash", "gemini-2.5-flash-lite"],
-                index=0,
+            model_name = _select_model_with_custom(
+                [
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.6-flash",
+                    "gemini-3.8-flash",
+                    "gemini-4-hydrogen",
+                    "gemini-4-neon",
+                    "gemini-2.5-flash",
+                ],
+                default_custom="gemini-3.5-flash-lite",
+                key_prefix="gemini",
             )
             custom_base_url = ""
         elif provider == "Groq":
@@ -600,10 +642,16 @@ def main() -> None:
                 type="password",
                 help="Free key available at https://console.groq.com/keys",
             )
-            model_name = st.selectbox(
-                "Model",
-                ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
-                index=0,
+            model_name = _select_model_with_custom(
+                [
+                    "llama-3.3-70b-versatile",
+                    "llama-3.1-8b-instant",
+                    "openai/gpt-oss-120b",
+                    "openai/gpt-oss-20b",
+                    "qwen/qwen3.8-27b",
+                ],
+                default_custom="llama-3.3-70b-versatile",
+                key_prefix="groq",
             )
             custom_base_url = "https://api.groq.com/openai/v1"
         else:
@@ -623,16 +671,23 @@ def main() -> None:
                 [
                     "OpenRouter Free (nemotron-3.5-embed-1b:free)",
                     "OpenRouter Free (nemotron-3.5-embed-8b:free)",
+                    "Custom OpenRouter Embedding...",
                 ]
             )
         if gemini_embed_key:
-            embedding_options.append("Gemini Semantic Embeddings")
+            embedding_options.extend(
+                [
+                    "Gemini Embeddings (gemini-embedding-001)",
+                    "Gemini Embeddings (gemini-embedding-2)",
+                    "Custom Gemini Embedding...",
+                ]
+            )
 
         default_embed_idx = 0
         if openrouter_embed_key:
             default_embed_idx = embedding_options.index("OpenRouter Free (nemotron-3.5-embed-1b:free)")
         elif gemini_embed_key:
-            default_embed_idx = embedding_options.index("Gemini Semantic Embeddings")
+            default_embed_idx = embedding_options.index("Gemini Embeddings (gemini-embedding-001)")
 
         embedding_choice = st.selectbox(
             "Dense Vector Mode",
@@ -643,6 +698,18 @@ def main() -> None:
                 "For neural embeddings on OpenRouter, use nvidia/nemotron-3.5-embed-1b:free."
             ),
         )
+        custom_embed_model = ""
+        if embedding_choice in {"Custom OpenRouter Embedding...", "Custom Gemini Embedding..."}:
+            placeholder_emb = (
+                "nvidia/nemotron-3.5-embed-1b:free"
+                if "OpenRouter" in embedding_choice
+                else "gemini-embedding-2"
+            )
+            custom_embed_model = st.text_input(
+                "Custom embedding model ID",
+                value=placeholder_emb,
+                key="custom_embed_model_input",
+            ).strip()
 
         st.divider()
         st.subheader("Knowledge base")
@@ -690,6 +757,7 @@ def main() -> None:
                     embedding_choice=embedding_choice,
                     openrouter_key=openrouter_embed_key,
                     gemini_key=gemini_embed_key,
+                    custom_embed_model=custom_embed_model,
                 )
                 st.session_state.pipeline = pipeline_obj
                 st.toast(f"Indexed {len(pipeline_obj.chunks)} chunks from {len(payloads)} file(s).")
@@ -711,6 +779,7 @@ def main() -> None:
                 embedding_choice=embedding_choice,
                 openrouter_key=openrouter_embed_key,
                 gemini_key=gemini_embed_key,
+                custom_embed_model=custom_embed_model,
             )
             st.session_state.pipeline = pipeline_obj
             st.toast(f"Loaded sample handbook ({len(pipeline_obj.chunks)} chunks).")
@@ -730,6 +799,7 @@ def main() -> None:
                 embedding_choice=embedding_choice,
                 openrouter_key=openrouter_embed_key,
                 gemini_key=gemini_embed_key,
+                custom_embed_model=custom_embed_model,
             )
             st.session_state.pipeline = pipeline_obj
             st.toast("Knowledge base re-indexed.")
@@ -750,6 +820,7 @@ def main() -> None:
             embedding_choice=embedding_choice,
             openrouter_key=openrouter_embed_key,
             gemini_key=gemini_embed_key,
+            custom_embed_model=custom_embed_model,
         )
         st.session_state.pipeline = pipeline_obj
         if warn:
